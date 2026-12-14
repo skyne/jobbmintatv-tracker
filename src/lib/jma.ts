@@ -38,7 +38,7 @@ function looksLikeHtml(text: string): boolean {
   return t.includes('jobbmintatv') || t.includes('/online/');
 }
 
-async function fetchText(url: string, init?: RequestInit, timeoutMs = 9000): Promise<string> {
+async function fetchText(url: string, init?: RequestInit, timeoutMs = 8000): Promise<string> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
@@ -57,26 +57,33 @@ async function fetchText(url: string, init?: RequestInit, timeoutMs = 9000): Pro
 }
 
 export async function fetchHtml(targetUrl: string): Promise<string> {
+  const cacheKey = 'jma:html:' + targetUrl;
+  try {
+    const c = sessionStorage.getItem(cacheKey);
+    if (c) { const o = JSON.parse(c) as { t: number; v: string }; if (Date.now() - o.t < 5 * 60_000 && o.v) return o.v; }
+  } catch { /* ignore */ }
+
   const urls = [
     `https://allorigins.hexlet.app/raw?disableCache=true&url=${encodeURIComponent(targetUrl)}`,
-    `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(targetUrl)}`,
     `https://corsproxy.io/?url=${encodeURIComponent(targetUrl)}`,
-    `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
-    `https://allorigins.hexlet.app/get?disableCache=true&url=${encodeURIComponent(targetUrl)}`,
+    `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(targetUrl)}`,
   ];
   const errors: string[] = [];
-  // Race in small batches to avoid hammering but keep it fast.
-  const attempt = (url: string) => fetchText(url, undefined, 9000).then((t) => t, (e) => { errors.push(e instanceof Error ? e.message : String(e)); throw e; });
-  // Try first two in parallel, then fall back to rest.
-  const batches = [urls.slice(0, 2), urls.slice(2)];
-  for (const batch of batches) {
+  const attempt = (url: string) => fetchText(url, undefined, 8000).then((t) => t, (e) => { errors.push(e instanceof Error ? e.message : String(e)); throw e; });
+  let html = '';
+  try {
+    html = await Promise.any(urls.map(attempt));
+  } catch {
     try {
-      return await Promise.any(batch.map(attempt));
-    } catch {
-      // continue to next batch
+      html = await fetchText(`https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`, undefined, 8000);
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : String(e));
+      const msg = errors[0] || 'Nem sikerült betölteni';
+      throw new Error(msg.includes('408') || msg === 'timeout' ? 'Timeout/408 a proxynál — próbáld újra' : `Betöltési hiba (${errors.slice(0, 2).join(', ')})`);
     }
   }
-  throw new Error(errors[0] ? `Betöltési hiba (${errors.slice(0,2).join(', ')})` : 'Nem sikerült betölteni');
+  try { sessionStorage.setItem(cacheKey, JSON.stringify({ t: Date.now(), v: html })); } catch { /* ignore */ }
+  return html;
 }
 
 export function slugFromUrl(url: string): string {
@@ -208,25 +215,47 @@ export function parseSeasonEpisodes(html: string, showUrl: string, seasonNumber:
 }
 
 export async function fetchHome(): Promise<{ latest: ShowSummary[]; trendingSeries: ShowSummary[]; trendingFilms: ShowSummary[] }> {
-  const html = await fetchHtml(`${BASE}/`);
-  const latest = parseShowCards(html);
-  const doc = new DOMParser().parseFromString(html, 'text/html');
+  // Use catalog pages (smaller/more reliable than homepage) and merge.
+  const [seriesRes, filmRes, homeRes] = await Promise.allSettled([
+    fetchHtml(`${BASE}/sorozatok/1/1`),
+    fetchHtml(`${BASE}/filmek/1/1`),
+    fetchHtml(`${BASE}/`),
+  ]);
+
+  const uniq = (arr: ShowSummary[]) => { const s = new Set<string>(); return arr.filter(x => (s.has(x.id)?false:(s.add(x.id),true))); };
   const trendingSeries: ShowSummary[] = [];
   const trendingFilms: ShowSummary[] = [];
-  const headings = Array.from(doc.querySelectorAll('h2,h3,a'));
-  for (const h of headings) {
-    const t = (h.textContent || '').toLowerCase();
-    if (t.includes('felkapott sorozatok') || t.includes('legnézettebb sorozatok')) {
-      const block = h.closest('section,div')?.parentElement || h.parentElement;
-      if (block) trendingSeries.push(...parseShowCards(block.innerHTML, 'sorozat'));
-    }
-    if (t.includes('felkapott film') || t.includes('legnézettebb film')) {
-      const block = h.closest('section,div')?.parentElement || h.parentElement;
-      if (block) trendingFilms.push(...parseShowCards(block.innerHTML, 'film'));
+  let latest: ShowSummary[] = [];
+
+  if (seriesRes.status === 'fulfilled') trendingSeries.push(...parseShowCards(seriesRes.value, 'sorozat'));
+  if (filmRes.status === 'fulfilled') trendingFilms.push(...parseShowCards(filmRes.value, 'film'));
+  if (homeRes.status === 'fulfilled') {
+    latest = parseShowCards(homeRes.value);
+    // also try to extract trending sections from homepage if catalog pages were thin
+    const doc = new DOMParser().parseFromString(homeRes.value, 'text/html');
+    const headings = Array.from(doc.querySelectorAll('h2,h3,a'));
+    for (const h of headings) {
+      const t = (h.textContent || '').toLowerCase();
+      if ((t.includes('felkapott sorozatok') || t.includes('legnézettebb sorozatok')) && trendingSeries.length < 6) {
+        const block = h.closest('section,div')?.parentElement || h.parentElement;
+        if (block) trendingSeries.push(...parseShowCards(block.innerHTML, 'sorozat'));
+      }
+      if ((t.includes('felkapott film') || t.includes('legnézettebb film')) && trendingFilms.length < 6) {
+        const block = h.closest('section,div')?.parentElement || h.parentElement;
+        if (block) trendingFilms.push(...parseShowCards(block.innerHTML, 'film'));
+      }
     }
   }
-  const uniq = (arr: ShowSummary[]) => { const s = new Set<string>(); return arr.filter(x => (s.has(x.id)?false:(s.add(x.id),true))); };
-  return { latest: uniq(latest).slice(0, 30), trendingSeries: uniq(trendingSeries).slice(0, 24), trendingFilms: uniq(trendingFilms).slice(0, 24) };
+
+  // fallback: if homepage failed but catalogs worked, use catalogs as latest too
+  if (latest.length === 0) latest = [...trendingSeries.slice(0, 12), ...trendingFilms.slice(0, 12)];
+
+  const result = { latest: uniq(latest).slice(0, 30), trendingSeries: uniq(trendingSeries).slice(0, 24), trendingFilms: uniq(trendingFilms).slice(0, 24) };
+  if (result.latest.length === 0 && result.trendingSeries.length === 0 && result.trendingFilms.length === 0) {
+    const errs = [seriesRes, filmRes, homeRes].filter((r): r is PromiseRejectedResult => r.status === 'rejected').map((r) => r.reason instanceof Error ? r.reason.message : String(r.reason));
+    throw new Error(errs[0] || 'Nem sikerült betölteni');
+  }
+  return result;
 }
 
 export async function searchShows(query: string): Promise<ShowSummary[]> {
