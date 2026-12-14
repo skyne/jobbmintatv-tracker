@@ -1,0 +1,261 @@
+import type { Episode, Kind, Season, ShowDetail, ShowSummary } from '../types';
+
+export const BASE = 'https://jobbmintatv.pro';
+
+const PROXIES: ((url: string) => string)[] = [
+  (u) => `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(u)}`,
+  (u) => `https://corsproxy.io/?url=${encodeURIComponent(u)}`,
+  (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
+];
+
+function absUrl(href: string): string {
+  if (!href) return '';
+  if (href.startsWith('http://') || href.startsWith('https://')) return href;
+  if (href.startsWith('//')) return 'https:' + href;
+  if (href.startsWith('/')) return BASE + href;
+  return BASE + '/' + href;
+}
+
+function decodeBuffer(buf: ArrayBuffer): string {
+  try {
+    const d = new TextDecoder('windows-1250');
+    const t = d.decode(buf);
+    const bad = (t.match(/\uFFFD/g) || []).length;
+    if (bad > 5) return new TextDecoder('utf-8').decode(buf);
+    return t;
+  } catch {
+    return new TextDecoder('utf-8').decode(buf);
+  }
+}
+
+export async function fetchHtml(targetUrl: string): Promise<string> {
+  const attempts: string[] = [targetUrl, ...PROXIES.map((p) => p(targetUrl))];
+  let lastErr: unknown;
+  for (const url of attempts) {
+    try {
+      const res = await fetch(url, { headers: { 'Accept': 'text/html,*/*' } });
+      if (!res.ok) { lastErr = new Error(`HTTP ${res.status}`); continue; }
+      const buf = await res.arrayBuffer();
+      const text = decodeBuffer(buf);
+      if (text && text.length > 200) return text;
+      lastErr = new Error('empty response');
+    } catch (e) { lastErr = e; }
+  }
+  throw lastErr instanceof Error ? lastErr : new Error('Nem sikerült betölteni');
+}
+
+export function slugFromUrl(url: string): string {
+  const m = url.match(/\/online\/([^/]+)\/?/);
+  return m ? decodeURIComponent(m[1]) : url;
+}
+
+export function parseShowCards(html: string, forcedKind?: Kind): ShowSummary[] {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const out: ShowSummary[] = [];
+  const seen = new Set<string>();
+  const anchors = Array.from(doc.querySelectorAll<HTMLAnchorElement>('a[href*="/online/"]'));
+  for (const a of anchors) {
+    const href = absUrl(a.getAttribute('href') || '');
+    const m = href.match(/\/online\/([^/]+)\/?$/);
+    if (!m) continue;
+    const slug = decodeURIComponent(m[1]);
+    if (seen.has(slug)) continue;
+    const img = a.querySelector('img');
+    const cover = absUrl(img?.getAttribute('src') || img?.getAttribute('data-src') || '');
+    const bold = a.querySelector('b,strong');
+    let title = (bold?.textContent || img?.getAttribute('alt') || slug).trim().replace(/\s+/g, ' ');
+    const text = (a.textContent || '').replace(/\s+/g, ' ');
+    const imdbM = text.match(/imdb\s*:?\s*([0-9.]+)/i);
+    const yearM = text.match(/\b(19|20)\d{2}\b/);
+    let kind: Kind = forcedKind || 'sorozat';
+    if (!forcedKind) {
+      const section = a.closest('div,section');
+      const secText = (section?.previousElementSibling?.textContent || '').toLowerCase();
+      if (secText.includes('film')) kind = 'film';
+      else if (secText.includes('sorozat')) kind = 'sorozat';
+    }
+    if (!title || title.length < 2) continue;
+    seen.add(slug);
+    out.push({ id: slug, title, kind, year: yearM ? yearM[0] : undefined, imdb: imdbM ? imdbM[1] : undefined, cover, url: `${BASE}/online/${encodeURIComponent(slug)}/` });
+  }
+  return out;
+}
+
+export function parseSearchResults(html: string): ShowSummary[] {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const out: ShowSummary[] = [];
+  const seen = new Set<string>();
+  const anchors = Array.from(doc.querySelectorAll<HTMLAnchorElement>('a[href*="/online/"]'));
+  for (const a of anchors) {
+    const href = absUrl(a.getAttribute('href') || '');
+    const m = href.match(/\/online\/([^/]+)\//);
+    if (!m) continue;
+    const slug = decodeURIComponent(m[1]);
+    if (seen.has(slug)) continue;
+    const isRoot = /\/online\/[^/]+\/?$/.test(href);
+    const img = a.querySelector('img');
+    const bold = a.querySelector('b,strong');
+    let title = (bold?.textContent || img?.getAttribute('alt') || '').trim().replace(/\s+/g, ' ');
+    if (!title) {
+      const t = (a.textContent || '').trim().replace(/\s+/g, ' ');
+      if (t && !/^\d+\.?(évad|rész)?$/i.test(t) && t.length > 2) title = t.replace(/\s+\d+\.évad.*$/i, '').trim();
+    }
+    if (!title || title.length < 2) continue;
+    if (!isRoot && !img && !bold) continue;
+    seen.add(slug);
+    const cover = absUrl(img?.getAttribute('src') || '');
+    const text = (a.textContent || '').replace(/\s+/g, ' ');
+    const yearM = text.match(/\b(19|20)\d{2}\b/);
+    out.push({ id: slug, title, kind: 'sorozat', year: yearM?.[0], cover, url: `${BASE}/online/${encodeURIComponent(slug)}/` });
+  }
+  return out;
+}
+
+export function parseShowDetail(html: string, url: string): ShowDetail {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const slug = slugFromUrl(url);
+  const titleEl = doc.querySelector('h1,h2,.cim,.title');
+  let title = (titleEl?.textContent || slug).trim().replace(/\s+/g, ' ');
+  title = title.replace(/\s*-\s*JobbMintATv.*$/i, '').replace(/\s*online.*$/i, '').trim() || slug;
+  const ogImg = doc.querySelector('meta[property="og:image"]')?.getAttribute('content') || '';
+  const coverImg = doc.querySelector('.borito img, .adatlap img, img[src*="/borito/"]')?.getAttribute('src') || '';
+  const cover = absUrl(ogImg || coverImg);
+  const desc = (doc.querySelector('meta[name="description"]')?.getAttribute('content')
+    || doc.querySelector('.leiras, .tartalom, #leiras, [itemprop="description"]')?.textContent
+    || '').trim().replace(/\s+/g, ' ');
+
+  const seasonMap = new Map<number, Episode[]>();
+  const anchors = Array.from(doc.querySelectorAll<HTMLAnchorElement>('a[href*="/online/"]'));
+  for (const a of anchors) {
+    const href = absUrl(a.getAttribute('href') || '');
+    const sm = href.match(/\/online\/([^/]+)\/(\d+)_evad\/?$/);
+    if (sm && decodeURIComponent(sm[1]) === slug) {
+      const n = parseInt(sm[2], 10);
+      if (!seasonMap.has(n)) seasonMap.set(n, []);
+    }
+    const em = href.match(/\/online\/([^/]+)\/(\d+)_evad\/(\d+)_resz\/?/);
+    if (em && decodeURIComponent(em[1]) === slug) {
+      const s = parseInt(em[2], 10);
+      const e = parseInt(em[3], 10);
+      if (!seasonMap.has(s)) seasonMap.set(s, []);
+      const arr = seasonMap.get(s)!;
+      if (!arr.some((x) => x.episode === e)) arr.push({ season: s, episode: e, url: `${BASE}/online/${encodeURIComponent(slug)}/${s}_evad/${e}_resz/` });
+    }
+  }
+  const seasons: Season[] = Array.from(seasonMap.entries())
+    .sort((a, b) => a[0] - b[0])
+    .map(([number, episodes]) => ({ number, episodes: episodes.sort((a, b) => a.episode - b.episode) }));
+
+  const kind: Kind = seasons.length > 0 ? 'sorozat' : 'film';
+  const bodyText = (doc.body?.textContent || '').replace(/\s+/g, ' ');
+  const yearM = bodyText.match(/\b(19|20)\d{2}\b/);
+  const imdbM = bodyText.match(/imdb\s*:?\s*([0-9.]+)/i);
+  return { id: slug, title, kind, year: yearM?.[0], imdb: imdbM?.[1], cover, url: `${BASE}/online/${encodeURIComponent(slug)}/`, description: desc || undefined, seasons };
+}
+
+export function parseSeasonEpisodes(html: string, showUrl: string, seasonNumber: number): Episode[] {
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const slug = slugFromUrl(showUrl);
+  const out: Episode[] = [];
+  const seen = new Set<number>();
+  for (const a of Array.from(doc.querySelectorAll<HTMLAnchorElement>('a[href*="_resz"]'))) {
+    const href = absUrl(a.getAttribute('href') || '');
+    const em = href.match(/\/online\/([^/]+)\/(\d+)_evad\/(\d+)_resz\/?/);
+    if (!em) continue;
+    if (decodeURIComponent(em[1]) !== slug) continue;
+    const s = parseInt(em[2], 10);
+    const e = parseInt(em[3], 10);
+    if (s !== seasonNumber || seen.has(e)) continue;
+    seen.add(e);
+    out.push({ season: s, episode: e, url: `${BASE}/online/${encodeURIComponent(slug)}/${s}_evad/${e}_resz/` });
+  }
+  return out.sort((a, b) => a.episode - b.episode);
+}
+
+export async function fetchHome(): Promise<{ latest: ShowSummary[]; trendingSeries: ShowSummary[]; trendingFilms: ShowSummary[] }> {
+  const html = await fetchHtml(`${BASE}/`);
+  const latest = parseShowCards(html);
+  const doc = new DOMParser().parseFromString(html, 'text/html');
+  const trendingSeries: ShowSummary[] = [];
+  const trendingFilms: ShowSummary[] = [];
+  const headings = Array.from(doc.querySelectorAll('h2,h3,a'));
+  for (const h of headings) {
+    const t = (h.textContent || '').toLowerCase();
+    if (t.includes('felkapott sorozatok') || t.includes('legnézettebb sorozatok')) {
+      const block = h.closest('section,div')?.parentElement || h.parentElement;
+      if (block) trendingSeries.push(...parseShowCards(block.innerHTML, 'sorozat'));
+    }
+    if (t.includes('felkapott film') || t.includes('legnézettebb film')) {
+      const block = h.closest('section,div')?.parentElement || h.parentElement;
+      if (block) trendingFilms.push(...parseShowCards(block.innerHTML, 'film'));
+    }
+  }
+  const uniq = (arr: ShowSummary[]) => { const s = new Set<string>(); return arr.filter(x => (s.has(x.id)?false:(s.add(x.id),true))); };
+  return { latest: uniq(latest).slice(0, 30), trendingSeries: uniq(trendingSeries).slice(0, 24), trendingFilms: uniq(trendingFilms).slice(0, 24) };
+}
+
+export async function searchShows(query: string): Promise<ShowSummary[]> {
+  const q = query.trim();
+  if (!q) return [];
+  const results: ShowSummary[] = [];
+  const seen = new Set<string>();
+  const push = (items: ShowSummary[]) => { for (const it of items) { if (!seen.has(it.id)) { seen.add(it.id); results.push(it); } } };
+
+  try {
+    const target = `${BASE}/kereses.php`;
+    const body = `kereses=${encodeURIComponent(q)}`;
+    for (const pu of [`https://corsproxy.io/?url=${encodeURIComponent(target)}`, `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(target)}`]) {
+      try {
+        const res = await fetch(pu, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+        if (res.ok) {
+          const html = decodeBuffer(await res.arrayBuffer());
+          if (html.length > 500) { push(parseSearchResults(html)); if (results.length) break; }
+        }
+      } catch { /* next */ }
+    }
+  } catch { /* ignore */ }
+
+  if (results.length < 5) {
+    const pages = [`${BASE}/sorozatok/1/1`, `${BASE}/sorozatok/1/2`, `${BASE}/sorozatok/1/3`, `${BASE}/filmek/1/1`, `${BASE}/filmek/1/2`];
+    const ql = q.toLowerCase();
+    const settled = await Promise.allSettled(pages.map((p) => fetchHtml(p)));
+    for (const s of settled) {
+      if (s.status !== 'fulfilled') continue;
+      const kind: Kind = s.value.includes('/filmek/') ? 'film' : 'sorozat';
+      push(parseShowCards(s.value, kind).filter((c) => c.title.toLowerCase().includes(ql) || c.id.toLowerCase().includes(ql)));
+    }
+  }
+
+  if (results.length === 0) {
+    const slugGuess = q.replace(/\s+/g, '_');
+    try {
+      const html = await fetchHtml(`${BASE}/online/${encodeURIComponent(slugGuess)}/`);
+      const d = parseShowDetail(html, `${BASE}/online/${slugGuess}/`);
+      if (d.title && d.title.toLowerCase() !== 'jobbmintatv') push([{ id: d.id, title: d.title, kind: d.kind, cover: d.cover, url: d.url, year: d.year, imdb: d.imdb }]);
+    } catch { /* no */ }
+  }
+  return results.slice(0, 40);
+}
+
+export async function fetchShowDetail(url: string): Promise<ShowDetail> {
+  const html = await fetchHtml(url);
+  const detail = parseShowDetail(html, url);
+  if (detail.seasons.length > 0 && detail.seasons.every((s) => s.episodes.length === 0)) {
+    const filled = await Promise.all(detail.seasons.map(async (s) => {
+      try {
+        const sHtml = await fetchHtml(`${BASE}/online/${encodeURIComponent(detail.id)}/${s.number}_evad/`);
+        return { ...s, episodes: parseSeasonEpisodes(sHtml, url, s.number) };
+      } catch { return s; }
+    }));
+    detail.seasons = filled;
+  }
+  detail.seasons.sort((a, b) => a.number - b.number);
+  for (const s of detail.seasons) s.episodes.sort((a, b) => a.episode - b.episode);
+  return detail;
+}
+
+export function episodeId(season: number, episode: number): string { return `s${season}e${episode}`; }
+export function isWatched(progress: { watched: Record<string, unknown> } | undefined, season: number, episode: number): boolean {
+  if (!progress) return false;
+  return Boolean(progress.watched[episodeId(season, episode)]);
+}
