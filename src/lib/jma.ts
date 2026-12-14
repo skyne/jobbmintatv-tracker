@@ -38,15 +38,19 @@ function looksLikeHtml(text: string): boolean {
   return t.includes('jobbmintatv') || t.includes('/online/');
 }
 
-async function fetchText(url: string, init?: RequestInit, timeoutMs = 10000): Promise<string> {
+async function fetchText(url: string, init?: RequestInit, timeoutMs = 9000): Promise<string> {
   const ctrl = new AbortController();
   const timer = setTimeout(() => ctrl.abort(), timeoutMs);
   try {
     const res = await fetch(url, { ...init, signal: ctrl.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = maybeUnwrapJson(decodeBuffer(await res.arrayBuffer()));
-    if (!text || text.length < 200 || !looksLikeHtml(text)) throw new Error('empty/invalid response');
+    if (!text || text.length > 200 && !looksLikeHtml(text)) throw new Error('invalid response');
+    if (!text || text.length < 200) throw new Error('empty response');
     return text;
+  } catch (e) {
+    if (e instanceof DOMException && e.name === 'AbortError') throw new Error('timeout');
+    throw e;
   } finally {
     clearTimeout(timer);
   }
@@ -55,24 +59,24 @@ async function fetchText(url: string, init?: RequestInit, timeoutMs = 10000): Pr
 export async function fetchHtml(targetUrl: string): Promise<string> {
   const urls = [
     `https://allorigins.hexlet.app/raw?disableCache=true&url=${encodeURIComponent(targetUrl)}`,
-    `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
-    `https://corsproxy.io/?url=${encodeURIComponent(targetUrl)}`,
     `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(targetUrl)}`,
+    `https://corsproxy.io/?url=${encodeURIComponent(targetUrl)}`,
+    `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
+    `https://allorigins.hexlet.app/get?disableCache=true&url=${encodeURIComponent(targetUrl)}`,
   ];
-  try {
-    return await Promise.any(urls.map((url) => fetchText(url, undefined, 10000)));
-  } catch (e) {
-    // last resort: try hexlet /get wrapper
+  const errors: string[] = [];
+  // Race in small batches to avoid hammering but keep it fast.
+  const attempt = (url: string) => fetchText(url, undefined, 9000).then((t) => t, (e) => { errors.push(e instanceof Error ? e.message : String(e)); throw e; });
+  // Try first two in parallel, then fall back to rest.
+  const batches = [urls.slice(0, 2), urls.slice(2)];
+  for (const batch of batches) {
     try {
-      return await fetchText(`https://allorigins.hexlet.app/get?disableCache=true&url=${encodeURIComponent(targetUrl)}`, undefined, 12000);
+      return await Promise.any(batch.map(attempt));
     } catch {
-      if (e instanceof AggregateError) {
-        const msg = e.errors.map((x: unknown) => (x instanceof Error ? x.message : String(x))).join('; ');
-        throw new Error(msg || 'Nem sikerült betölteni');
-      }
-      throw e instanceof Error ? e : new Error('Nem sikerült betölteni');
+      // continue to next batch
     }
   }
+  throw new Error(errors[0] ? `Betöltési hiba (${errors.slice(0,2).join(', ')})` : 'Nem sikerült betölteni');
 }
 
 export function slugFromUrl(url: string): string {
