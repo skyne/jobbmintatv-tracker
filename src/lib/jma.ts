@@ -3,6 +3,7 @@ import type { Episode, Kind, Season, ShowDetail, ShowSummary } from '../types';
 export const BASE = 'https://jobbmintatv.pro';
 
 const PROXIES: ((url: string) => string)[] = [
+  (u) => `https://allorigins.hexlet.app/raw?disableCache=true&url=${encodeURIComponent(u)}`,
   (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
   (u) => `https://corsproxy.io/?url=${encodeURIComponent(u)}`,
   (u) => `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(u)}`,
@@ -38,25 +39,35 @@ function maybeUnwrapJson(text: string): string {
   return text;
 }
 
-async function fetchText(url: string, init?: RequestInit): Promise<string> {
-  const res = await fetch(url, init);
-  if (!res.ok) throw new Error(`HTTP ${res.status}`);
-  const text = maybeUnwrapJson(decodeBuffer(await res.arrayBuffer()));
-  if (!text || text.length < 200) throw new Error('empty response');
-  return text;
+function looksLikeHtml(text: string): boolean {
+  const t = text.toLowerCase();
+  if (t.includes('cf-error-details') || t.includes('cloudflare')) return false;
+  return t.includes('jobbmintatv') || t.includes('/online/');
+}
+
+async function fetchText(url: string, init?: RequestInit, timeoutMs = 12000): Promise<string> {
+  const ctrl = new AbortController();
+  const timer = setTimeout(() => ctrl.abort(), timeoutMs);
+  try {
+    const res = await fetch(url, { ...init, signal: ctrl.signal });
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const text = maybeUnwrapJson(decodeBuffer(await res.arrayBuffer()));
+    if (!text || text.length < 200 || !looksLikeHtml(text)) throw new Error('empty response');
+    return text;
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function fetchHtml(targetUrl: string): Promise<string> {
-  const attempts: { url: string; init?: RequestInit }[] = [
-    { url: targetUrl, init: { headers: { 'Accept': 'text/html,*/*' } } },
-    { url: `https://allorigins.hexlet.app/raw?disableCache=true&url=${encodeURIComponent(targetUrl)}` },
-    { url: `https://allorigins.hexlet.app/get?disableCache=true&url=${encodeURIComponent(targetUrl)}` },
-    ...PROXIES.map((p) => ({ url: p(targetUrl) })),
+  const attempts: { url: string; init?: RequestInit; timeout?: number }[] = [
+    ...PROXIES.map((p) => ({ url: p(targetUrl), timeout: 12000 })),
+    { url: `https://allorigins.hexlet.app/get?disableCache=true&url=${encodeURIComponent(targetUrl)}`, timeout: 12000 },
   ];
   let lastErr: unknown;
   for (const a of attempts) {
     try {
-      return await fetchText(a.url, a.init);
+      return await fetchText(a.url, a.init, a.timeout);
     } catch (e) { lastErr = e; }
   }
   throw lastErr instanceof Error ? lastErr : new Error('Nem sikerült betölteni');
