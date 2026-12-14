@@ -45,8 +45,8 @@ async function fetchText(url: string, init?: RequestInit, timeoutMs = 8000): Pro
     const res = await fetch(url, { ...init, signal: ctrl.signal });
     if (!res.ok) throw new Error(`HTTP ${res.status}`);
     const text = maybeUnwrapJson(decodeBuffer(await res.arrayBuffer()));
-    if (!text || text.length > 200 && !looksLikeHtml(text)) throw new Error('invalid response');
     if (!text || text.length < 200) throw new Error('empty response');
+    if (!looksLikeHtml(text)) throw new Error('invalid response');
     return text;
   } catch (e) {
     if (e instanceof DOMException && e.name === 'AbortError') throw new Error('timeout');
@@ -65,22 +65,30 @@ export async function fetchHtml(targetUrl: string): Promise<string> {
 
   const urls = [
     `https://allorigins.hexlet.app/raw?disableCache=true&url=${encodeURIComponent(targetUrl)}`,
+    `https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`,
     `https://corsproxy.io/?url=${encodeURIComponent(targetUrl)}`,
-    `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(targetUrl)}`,
   ];
   const errors: string[] = [];
-  const attempt = (url: string) => fetchText(url, undefined, 8000).then((t) => t, (e) => { errors.push(e instanceof Error ? e.message : String(e)); throw e; });
   let html = '';
-  try {
-    html = await Promise.any(urls.map(attempt));
-  } catch {
+  for (const url of urls) {
     try {
-      html = await fetchText(`https://api.allorigins.win/raw?url=${encodeURIComponent(targetUrl)}`, undefined, 8000);
+      html = await fetchText(url, undefined, 8000);
+      break;
     } catch (e) {
       errors.push(e instanceof Error ? e.message : String(e));
-      const msg = errors[0] || 'Nem sikerült betölteni';
-      throw new Error(msg.includes('408') || msg === 'timeout' ? 'Timeout/408 a proxynál — próbáld újra' : `Betöltési hiba (${errors.slice(0, 2).join(', ')})`);
     }
+  }
+  if (!html) {
+    // last resort: hexlet JSON wrapper
+    try {
+      html = await fetchText(`https://allorigins.hexlet.app/get?disableCache=true&url=${encodeURIComponent(targetUrl)}`, undefined, 10000);
+    } catch (e) {
+      errors.push(e instanceof Error ? e.message : String(e));
+    }
+  }
+  if (!html) {
+    const msg = errors[0] || 'Nem sikerült betölteni';
+    throw new Error(msg.includes('408') || msg === 'timeout' ? 'Időtúllépés (408) — a proxy lassú, próbáld újra' : `Betöltési hiba (${errors.slice(0, 2).join(', ')})`);
   }
   try { sessionStorage.setItem(cacheKey, JSON.stringify({ t: Date.now(), v: html })); } catch { /* ignore */ }
   return html;

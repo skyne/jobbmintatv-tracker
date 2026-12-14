@@ -64,12 +64,14 @@ function HomeView({ onOpen, onSearch }: { onOpen: (s: ShowSummary) => void; onSe
   const [data, setData] = useState<{ latest: ShowSummary[]; trendingSeries: ShowSummary[]; trendingFilms: ShowSummary[] } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
+  const [retry, setRetry] = useState(0);
 
   useEffect(() => {
     let dead = false;
+    setLoading(true); setErr(null);
     fetchHome().then((d) => { if (!dead) { setData(d); setLoading(false); } }).catch((e) => { if (!dead) { setErr(String(e.message || e)); setLoading(false); } });
     return () => { dead = true; };
-  }, []);
+  }, [retry]);
 
   return (
     <>
@@ -79,8 +81,11 @@ function HomeView({ onOpen, onSearch }: { onOpen: (s: ShowSummary) => void; onSe
       </form>
 
       {loading && <div className="loading">Betöltés...</div>}
-      {err && <div className="error">Nem sikerült betölteni a főoldalt. ({err})<div className="notice">A jobbmintatv.pro néha blokkolja a közvetlen lekérést. A keresés/megnyitás ettől még működhet, vagy nyisd meg közvetlenül a lenti gombbal.</div>
-        <div style={{marginTop:10}}><a className="btn secondary" href={BASE} target="_blank" rel="noreferrer">jobbmintatv.pro megnyitása</a></div>
+      {err && <div className="error">Nem sikerült betölteni a főoldalt. ({err})<div className="notice">A jobbmintatv.pro adatot publikus CORS proxyn keresztül töltjük be — ez néha időtúllépést dob.</div>
+        <div style={{marginTop:10, display:'flex', gap:8, flexWrap:'wrap'}}>
+          <button className="btn" onClick={() => setRetry((n) => n + 1)}>Újrapróbálás</button>
+          <a className="btn secondary" href={BASE} target="_blank" rel="noreferrer">jobbmintatv.pro megnyitása</a>
+        </div>
       </div>}
 
       {data && (
