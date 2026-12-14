@@ -3,9 +3,9 @@ import type { Episode, Kind, Season, ShowDetail, ShowSummary } from '../types';
 export const BASE = 'https://jobbmintatv.pro';
 
 const PROXIES: ((url: string) => string)[] = [
-  (u) => `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(u)}`,
-  (u) => `https://corsproxy.io/?url=${encodeURIComponent(u)}`,
   (u) => `https://api.allorigins.win/raw?url=${encodeURIComponent(u)}`,
+  (u) => `https://corsproxy.io/?url=${encodeURIComponent(u)}`,
+  (u) => `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(u)}`,
 ];
 
 function absUrl(href: string): string {
@@ -28,17 +28,35 @@ function decodeBuffer(buf: ArrayBuffer): string {
   }
 }
 
+function maybeUnwrapJson(text: string): string {
+  const t = text.trim();
+  if (!t.startsWith('{')) return text;
+  try {
+    const obj = JSON.parse(t) as { contents?: unknown };
+    if (typeof obj.contents === 'string' && obj.contents.length > 200) return obj.contents;
+  } catch { /* not json */ }
+  return text;
+}
+
+async function fetchText(url: string, init?: RequestInit): Promise<string> {
+  const res = await fetch(url, init);
+  if (!res.ok) throw new Error(`HTTP ${res.status}`);
+  const text = maybeUnwrapJson(decodeBuffer(await res.arrayBuffer()));
+  if (!text || text.length < 200) throw new Error('empty response');
+  return text;
+}
+
 export async function fetchHtml(targetUrl: string): Promise<string> {
-  const attempts: string[] = [targetUrl, ...PROXIES.map((p) => p(targetUrl))];
+  const attempts: { url: string; init?: RequestInit }[] = [
+    { url: targetUrl, init: { headers: { 'Accept': 'text/html,*/*' } } },
+    { url: `https://allorigins.hexlet.app/raw?disableCache=true&url=${encodeURIComponent(targetUrl)}` },
+    { url: `https://allorigins.hexlet.app/get?disableCache=true&url=${encodeURIComponent(targetUrl)}` },
+    ...PROXIES.map((p) => ({ url: p(targetUrl) })),
+  ];
   let lastErr: unknown;
-  for (const url of attempts) {
+  for (const a of attempts) {
     try {
-      const res = await fetch(url, { headers: { 'Accept': 'text/html,*/*' } });
-      if (!res.ok) { lastErr = new Error(`HTTP ${res.status}`); continue; }
-      const buf = await res.arrayBuffer();
-      const text = decodeBuffer(buf);
-      if (text && text.length > 200) return text;
-      lastErr = new Error('empty response');
+      return await fetchText(a.url, a.init);
     } catch (e) { lastErr = e; }
   }
   throw lastErr instanceof Error ? lastErr : new Error('Nem sikerült betölteni');
@@ -199,22 +217,40 @@ export async function searchShows(query: string): Promise<ShowSummary[]> {
   if (!q) return [];
   const results: ShowSummary[] = [];
   const seen = new Set<string>();
-  const push = (items: ShowSummary[]) => { for (const it of items) { if (!seen.has(it.id)) { seen.add(it.id); results.push(it); } } };
+  const push = (items: ShowSummary[]) => { for (const it of items) { if (!seen.has(it.id) && it.id !== 'Aloldal_new') { seen.add(it.id); results.push(it); } } };
 
-  try {
-    const target = `${BASE}/kereses.php`;
-    const body = `kereses=${encodeURIComponent(q)}`;
-    for (const pu of [`https://corsproxy.io/?url=${encodeURIComponent(target)}`, `https://api.codetabs.com/v1/proxy/?quest=${encodeURIComponent(target)}`]) {
-      try {
-        const res = await fetch(pu, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
-        if (res.ok) {
-          const html = decodeBuffer(await res.arrayBuffer());
-          if (html.length > 500) { push(parseSearchResults(html)); if (results.length) break; }
-        }
-      } catch { /* next */ }
-    }
-  } catch { /* ignore */ }
+  // 1) Try GET-style search endpoints via proxies (the site accepts kereses param on keres endpoint patterns; fall back to catalog filter)
+  const searchUrls = [
+    `${BASE}/kereses.php?kereses=${encodeURIComponent(q)}`,
+    `${BASE}/kereses.php`,
+  ];
+  for (const su of searchUrls) {
+    try {
+      const html = await fetchHtml(su);
+      push(parseSearchResults(html));
+      if (results.length) break;
+    } catch { /* next */ }
+  }
 
+  // 2) POST fallback via proxies that may forward it
+  if (results.length === 0) {
+    try {
+      const target = `${BASE}/kereses.php`;
+      const body = `kereses=${encodeURIComponent(q)}`;
+      for (const pu of [
+        `https://corsproxy.io/?url=${encodeURIComponent(target)}`,
+        `https://api.allorigins.win/raw?url=${encodeURIComponent(target)}`,
+      ]) {
+        try {
+          const html = await fetchText(pu, { method: 'POST', headers: { 'Content-Type': 'application/x-www-form-urlencoded' }, body });
+          push(parseSearchResults(html));
+          if (results.length) break;
+        } catch { /* next */ }
+      }
+    } catch { /* ignore */ }
+  }
+
+  // 3) Catalog client-side filter (reliable when search endpoint is blocked)
   if (results.length < 5) {
     const pages = [`${BASE}/sorozatok/1/1`, `${BASE}/sorozatok/1/2`, `${BASE}/sorozatok/1/3`, `${BASE}/filmek/1/1`, `${BASE}/filmek/1/2`];
     const ql = q.toLowerCase();
@@ -226,6 +262,7 @@ export async function searchShows(query: string): Promise<ShowSummary[]> {
     }
   }
 
+  // 4) Direct slug guess
   if (results.length === 0) {
     const slugGuess = q.replace(/\s+/g, '_');
     try {
