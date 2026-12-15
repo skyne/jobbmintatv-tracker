@@ -148,10 +148,16 @@ function SearchView({ query, onOpen, onSearch }: { query: string; onOpen: (s: Sh
         <button type="submit">Keresés</button>
       </form>
       {loading && <div className="loading">Keresés: „{query}”...</div>}
-      {err && <div className="error">Keresési hiba: {err}</div>}
+      {err && <div className="error">Keresési hiba: {err}
+        <div className="notice">A publikus CORS proxyk néha 408/timeout-ot adnak. Próbáld újra, vagy nyisd meg a keresést közvetlenül a jobbmintatv.pro-n, majd illeszd be a sorozat linkjét a főoldalon.</div>
+        <div style={{marginTop:10, display:'flex', gap:8, flexWrap:'wrap'}}>
+          <button className="btn" onClick={() => onSearch(query)}>Újrapróbálás</button>
+          <a className="btn secondary" href={BASE} target="_blank" rel="noreferrer">Megnyitás: jobbmintatv.pro</a>
+        </div>
+      </div>}
       {!loading && res && (
-        res.length === 0 ? <div className="empty">Nincs találat erre: „{query}”. <div className="notice">Tipp: próbáld a magyar címet, vagy nyisd meg a keresést a jobbmintatv.pro-n.</div>
-          <div style={{marginTop:10}}><a className="btn secondary" href={`${BASE}/kereses.php`} target="_blank" rel="noreferrer">Keresés a weboldalon</a></div>
+        res.length === 0 ? <div className="empty">Nincs találat erre: „{query}”. <div className="notice">Tipp: próbáld a magyar címet, vagy nyisd meg a keresést a jobbmintatv.pro-n, majd másold ide a linkjét.</div>
+          <div style={{marginTop:10}}><a className="btn secondary" href={BASE} target="_blank" rel="noreferrer">Keresés a weboldalon</a></div>
         </div>
         : <>
             <div className="section-head"><h2>Találatok</h2><p>{res.length} db</p></div>
