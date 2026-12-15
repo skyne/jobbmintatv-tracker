@@ -61,6 +61,7 @@ function ShowCard({ show, onOpen }: { show: ShowSummary; onOpen: (s: ShowSummary
 
 function HomeView({ onOpen, onSearch }: { onOpen: (s: ShowSummary) => void; onSearch: (q: string) => void }) {
   const [q, setQ] = useState('');
+  const [link, setLink] = useState('');
   const [data, setData] = useState<{ latest: ShowSummary[]; trendingSeries: ShowSummary[]; trendingFilms: ShowSummary[] } | null>(null);
   const [err, setErr] = useState<string | null>(null);
   const [loading, setLoading] = useState(true);
@@ -73,12 +74,23 @@ function HomeView({ onOpen, onSearch }: { onOpen: (s: ShowSummary) => void; onSe
     return () => { dead = true; };
   }, [retry]);
 
+  const openByLink = () => {
+    const v = link.trim(); if (!v) return;
+    const m = v.match(/jobbmintatv\.pro\/online\/([^/?#]+)/);
+    const slug = m ? decodeURIComponent(m[1]) : v.replace(/\s+/g, '_');
+    nav(`/show/${encodeURIComponent(slug)}`);
+  };
+
   return (
     <>
       <form className="searchbar" onSubmit={(e) => { e.preventDefault(); if (q.trim()) onSearch(q.trim()); }}>
         <input value={q} onChange={(e) => setQ(e.target.value)} placeholder="Keresés sorozat / film..." aria-label="Keresés" />
         <button type="submit">Keresés</button>
       </form>
+      <div className="searchbar" style={{marginTop:-6}}>
+        <input value={link} onChange={(e) => setLink(e.target.value)} placeholder="vagy jobbmintatv.pro link / név..." aria-label="Közvetlen link" />
+        <button type="button" className="btn secondary" onClick={openByLink} style={{minWidth:90}}>Megnyit</button>
+      </div>
 
       {loading && <div className="loading">Betöltés...</div>}
       {err && <div className="error">Nem sikerült betölteni a főoldalt. ({err})<div className="notice">A jobbmintatv.pro adatot publikus CORS proxyn keresztül töltjük be — ez néha időtúllépést dob.</div>
